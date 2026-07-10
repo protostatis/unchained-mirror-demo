@@ -23,6 +23,7 @@ export type MirrorSnapshot = {
     scrollY?: number;
   };
   fidelity: unknown;
+  adoptedStyles?: Array<{ hostId: string; css: string; sheetCount: number }>;
 };
 
 export type MirrorPatchOperation =

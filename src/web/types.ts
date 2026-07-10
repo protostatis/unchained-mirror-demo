@@ -177,6 +177,7 @@ export type MirrorDocumentSnapshot = {
     omittedSensitiveFields: number;
     truncated: boolean;
   };
+  adoptedStyles?: Array<{ hostId: string; css: string; sheetCount: number }>;
   transport: { rawBytes: number };
 };
 

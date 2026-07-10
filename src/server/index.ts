@@ -194,8 +194,11 @@ async function evaluateMirrorPayload<T>(browser: BrowserController, expression: 
     for (let offset = 0; offset < initial.length; offset += MIRROR_CHUNK_CHARS) {
       const length = Math.min(MIRROR_CHUNK_CHARS, initial.length - offset);
       const release = offset + length === initial.length;
-      const chunk = await browser.evaluate(mirrorPayloadChunkExpression(offset, length, release));
-      if (chunk.length !== length) throw new Error(`mirror payload chunk mismatch at ${offset}`);
+      const raw = await browser.evaluate(mirrorPayloadChunkExpression(offset, length, release));
+      const chunk = typeof raw === 'string' && raw.length >= 2 && raw[0] === '"' && raw[raw.length - 1] === '"'
+        ? JSON.parse(raw) as string
+        : raw as string;
+      if (chunk.length !== length) throw new Error(`mirror payload chunk mismatch at ${offset}: got ${chunk.length}, expected ${length}`);
       chunks.push(chunk);
     }
     const encoded = chunks.join('');
@@ -251,6 +254,7 @@ function wrapSnapshot(runId: string, payload: MirrorSnapshotPayload, resync = fa
     },
     viewport: payload.viewport,
     fidelity: payload.fidelity,
+    adoptedStyles: payload.adoptedStyles,
     transport: { rawBytes: payload.rawBytes }
   };
 }
@@ -919,6 +923,48 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return json(req, res, 400, { ok: false, error: (err as Error).message });
     }
+  }
+
+  if (req.method === 'GET' && pathname === '/api/opencode/infra-verify') {
+    const session = sessionForRequest(req);
+    if (!session) return json(req, res, 401, { ok: false, error: 'invalid control token' });
+    const checks: Record<string, { pass: boolean; detail?: string }> = {};
+    const ocStatus = openCode.status();
+    checks.observerEnabled = { pass: config.openCodeObserverEnabled };
+    checks.localAdapter = { pass: browserController.mode === 'local', detail: `mode=${browserController.mode}` };
+    checks.openCodeConnection = { pass: ocStatus.state === 'connected', detail: `${ocStatus.state}: ${ocStatus.detail}` };
+    try {
+      await openCode.health();
+      checks.openCodeHealth = { pass: true };
+    } catch (err) {
+      checks.openCodeHealth = { pass: false, detail: (err as Error).message };
+    }
+    try {
+      const sessions = await openCode.listSessions();
+      checks.openCodeSessions = { pass: sessions.length > 0, detail: `${sessions.length} session(s) found` };
+    } catch (err) {
+      checks.openCodeSessions = { pass: false, detail: (err as Error).message };
+    }
+    try {
+      let source = await browserController.sourceStatus();
+      checks.sourceBrowser = { pass: source.connected, detail: source.connected ? `tab=${source.tabId}` : source.error || 'disconnected' };
+      if (!source.connected) {
+        checks.tabPinned = { pass: false, detail: 'source browser is disconnected' };
+      } else if (!browserController.pinCurrentTab) {
+        checks.tabPinned = { pass: false, detail: 'adapter cannot pin a source tab' };
+      } else {
+        source = await browserController.pinCurrentTab();
+        const pinned = source.connected && Boolean(source.tabId) && source.tabId !== 'auto';
+        checks.tabPinned = { pass: pinned, detail: pinned ? `tab=${source.tabId}` : source.error || 'no concrete page tab' };
+      }
+    } catch (err) {
+      const detail = (err as Error).message;
+      checks.sourceBrowser = { pass: false, detail };
+      checks.tabPinned = { pass: false, detail };
+    }
+    checks.mcpNames = { pass: config.openCodeMcpNames.length > 0, detail: config.openCodeMcpNames.join(',') };
+    const allPass = Object.values(checks).every((c) => c.pass);
+    return json(req, res, allPass ? 200 : 422, { ok: allPass, checks, directory: config.openCodeDirectory });
   }
 
   try {

@@ -21,6 +21,7 @@ type Snapshot = {
     scrollY?: number;
   };
   fidelity: unknown;
+  adoptedStyles?: Array<{ hostId: string; css: string; sheetCount: number }>;
 };
 
 type Patch = {
@@ -137,6 +138,7 @@ let sourceUrl = '';
 let sourceTitle = '';
 let targetIndex = new Map<string, Element>();
 let sourceHeadNodes: HTMLElement[] = [];
+let sourceAdoptedHeadNodes: HTMLStyleElement[] = [];
 let sourceHeadSignature = '';
 let sourceHtmlAttributes = new Set<string>();
 let sourceBodyAttributes = new Set<string>();
@@ -159,6 +161,22 @@ function isAttributeMap(value: unknown): value is AttributeMap {
   return isRecord(value) && Object.values(value).every((item) => typeof item === 'string');
 }
 
+function isAdoptedStyles(value: unknown): value is NonNullable<Snapshot['adoptedStyles']> | undefined {
+  if (value === undefined) return true;
+  if (!Array.isArray(value) || value.length > 10_000) return false;
+  let totalCss = 0;
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.hostId !== 'string' || !entry.hostId || entry.hostId.length > 512 ||
+        typeof entry.css !== 'string' || !Number.isSafeInteger(entry.sheetCount) ||
+        Number(entry.sheetCount) < 1 || Number(entry.sheetCount) > 10_000) {
+      return false;
+    }
+    totalCss += entry.css.length;
+    if (totalCss > 512 * 1024) return false;
+  }
+  return true;
+}
+
 function isSnapshot(value: unknown): value is Snapshot {
   if (!isRecord(value) || typeof value.runId !== 'string' || !value.runId || !isSafeSequence(value.seq)) return false;
   if (!isRecord(value.document) || !isRecord(value.viewport)) return false;
@@ -172,6 +190,7 @@ function isSnapshot(value: unknown): value is Snapshot {
     isAttributeMap(sourceDocument.htmlAttrs) &&
     isAttributeMap(sourceDocument.bodyAttrs) &&
     typeof sourceDocument.hash === 'string' &&
+    isAdoptedStyles(value.adoptedStyles) &&
     typeof value.viewport.width === 'number' &&
     typeof value.viewport.height === 'number'
   );
@@ -780,9 +799,31 @@ function postSemantic() {
   }
 }
 
+function applyAdoptedStyles(adoptedStyles: Snapshot['adoptedStyles']) {
+  for (const style of sourceAdoptedHeadNodes) style.remove();
+  sourceAdoptedHeadNodes = [];
+  if (!adoptedStyles?.length) return;
+  for (const entry of adoptedStyles) {
+    if (!entry.hostId || !entry.css) continue;
+    const style = document.createElement('style');
+    style.dataset.mirrorAdopted = entry.hostId;
+    style.textContent = sanitizeCssText(entry.css);
+    if (entry.hostId === 'document') {
+      document.head.append(style);
+      sourceAdoptedHeadNodes.push(style);
+      continue;
+    }
+    const host = targetIndex.get(entry.hostId);
+    if (!host || !host.shadowRoot) continue;
+    host.shadowRoot.append(style);
+  }
+}
+
 function renderSnapshot(snapshot: Snapshot) {
   if (!mirrorRoot) throw new ResyncError('missing-render-root');
   const baseUrl = safeBaseUrl(snapshot.document.url);
+  sourceUrl = snapshot.document.url;
+  sourceTitle = snapshot.document.title;
   const fragment = prepareBody(snapshot.document.body, baseUrl);
 
   installHead(snapshot.document.head, baseUrl);
@@ -790,13 +831,12 @@ function renderSnapshot(snapshot: Snapshot) {
   applySourceAttributes(document.body, snapshot.document.bodyAttrs, sourceBodyAttributes, baseUrl);
   mirrorRoot.replaceChildren(fragment);
   hydrateShadowRoots(mirrorRoot);
+  rebuildTargetIndex();
+  applyAdoptedStyles(snapshot.adoptedStyles);
 
-  sourceUrl = snapshot.document.url;
-  sourceTitle = snapshot.document.title;
   document.title = sourceTitle || 'Unchained semantic mirror renderer';
   currentRunId = snapshot.runId;
   currentSeq = snapshot.seq;
-  rebuildTargetIndex();
   postSemantic();
 
   const scrollX = finiteCoordinate(snapshot.viewport.scrollX);

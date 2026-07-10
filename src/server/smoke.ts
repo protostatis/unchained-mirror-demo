@@ -16,6 +16,7 @@ type MirrorEvent = {
     document?: { url?: string; title?: string; body?: string };
     transport?: { rawBytes?: number };
     fidelity?: { omittedSensitiveFields?: number; omittedAdoptedStyleSheets?: number };
+    adoptedStyles?: Array<{ hostId?: string; css?: string; sheetCount?: number }>;
   };
   patch?: {
     operations?: Array<{ op?: string; targetId?: string; value?: string }>;
@@ -117,6 +118,9 @@ async function main() {
         if (!event.snapshot?.document?.body) return reject(new Error('Mirror snapshot has no body'));
         if (!event.snapshot.document.url?.startsWith('http')) return reject(new Error('Mirror snapshot has no source URL'));
         if (!Number(event.snapshot.transport?.rawBytes)) return reject(new Error('Mirror snapshot has no byte telemetry'));
+        if (event.snapshot.adoptedStyles?.some((entry) => (
+          !entry.hostId || !entry.css || !Number.isSafeInteger(entry.sheetCount) || Number(entry.sheetCount) < 1
+        ))) return reject(new Error('Mirror snapshot has invalid adopted stylesheet telemetry'));
         const controls = event.snapshot.document.body.match(/<(?:input|textarea)\b[^>]*>/gi) || [];
         const interactive = controls.find((tag) => !/type=["']?(?:hidden|password|file|checkbox|radio|button|submit|reset|image)/i.test(tag));
         interactionTargetId = interactive?.match(/data-ucm-id=["']([^"']+)/i)?.[1] || '';
@@ -169,6 +173,7 @@ async function main() {
 
     socket.on('open', async () => {
       try {
+        await new Promise((resolve) => setTimeout(resolve, 100));
         const invalidProfile = await fetch(`${baseUrl}/api/browser/profile`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Mirror-Token': session.token! },
