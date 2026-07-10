@@ -4,7 +4,8 @@ import {
   isUnchainedBrowserAffectingTool,
   normalizeSession,
   normalizeToolPart,
-  normalizeTranscriptMessage
+  normalizeTranscriptMessage,
+  OpenCodeClient
 } from './openCodeClient.js';
 
 test('classifies only configured mutating browser tools', () => {
@@ -78,4 +79,19 @@ test('normalizes sessions and omits reasoning from transcripts', () => {
   assert.equal(transcript?.parts.length, 2);
   assert.equal(transcript?.parts[0].type, 'text');
   assert.equal(transcript?.parts[1].type, 'tool');
+});
+
+test('lists the most recently updated OpenCode session first for automatic attachment', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify([
+    { id: 'older', title: 'Older session', time: { created: 100, updated: 200 } },
+    { id: 'latest', title: 'Latest session', time: { created: 100, updated: 400 } },
+    { id: 'middle', title: 'Middle session', time: { created: 100, updated: 300 } }
+  ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  try {
+    const sessions = await new OpenCodeClient().listSessions();
+    assert.deepEqual(sessions.map((session) => session.id), ['latest', 'middle', 'older']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

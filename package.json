@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "concurrently -n server,web -c cyan,magenta \"tsx src/server/index.ts\" \"vite --host 127.0.0.1\"",
+    "dev": "concurrently -n server,web -c cyan,magenta \"MIRROR_WEB_DEV_URL=http://127.0.0.1:5173 tsx src/server/index.ts\" \"vite --host 127.0.0.1\"",
     "server": "tsx src/server/index.ts",
+    "start": "npm run build && npm run server",
     "browser:headed": "unchained --json launch --use-profile",
     "browser:headless": "unchained --json launch --headless about:blank",
     "build": "tsc --noEmit && vite build",
