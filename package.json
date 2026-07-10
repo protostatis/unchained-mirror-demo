@@ -1,0 +1,33 @@
+{
+  "name": "unchained-mirror-demo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"tsx src/server/index.ts\" \"vite --host 127.0.0.1\"",
+    "server": "tsx src/server/index.ts",
+    "browser:headed": "unchained --json launch --use-profile",
+    "browser:headless": "unchained --json launch --headless about:blank",
+    "build": "tsc --noEmit && vite build",
+    "test": "tsx --test src/server/*.test.ts",
+    "smoke": "tsx src/server/smoke.ts",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@vitejs/plugin-react": "latest",
+    "concurrently": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "tsx": "latest",
+    "typescript": "latest",
+    "vite": "latest",
+    "ws": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "@types/ws": "latest"
+  }
+}
