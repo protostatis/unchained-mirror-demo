@@ -66,8 +66,13 @@ npm run dev
 Open:
 
 ```text
-http://127.0.0.1:5173
+http://127.0.0.1:8787
 ```
+
+Port `8787` is the stable cockpit entry point. `npm run dev` redirects it to
+Vite on `5173`; `npm start` builds the frontend and serves it directly from the
+local backend. In OpenCode observer mode, a new viewer automatically attaches
+to the most recently updated local OpenCode session.
 
 In local mode, the source control offers either a headed `Default` / `Profile N`
 identity or an isolated headless sandbox. Confirming either handoff stops the

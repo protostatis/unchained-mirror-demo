@@ -41,6 +41,8 @@ const requestedMode = clean(process.env.UNCHAINED_MODE, 'mock').toLowerCase();
 
 export const config = {
   port: Number.parseInt(clean(process.env.PORT, '8787'), 10) || 8787,
+  webRoot: path.resolve(clean(process.env.MIRROR_WEB_ROOT, path.join(process.cwd(), 'dist/web'))),
+  devWebUrl: clean(process.env.MIRROR_WEB_DEV_URL).replace(/\/$/, ''),
   mode: (requestedMode === 'mcp' ? 'mcp' : requestedMode === 'webcmd' ? 'webcmd' : requestedMode === 'local' ? 'local' : 'mock') as AdapterMode,
   mcpUrl: clean(process.env.UNCHAINED_MCP_URL, 'https://api.unchainedsky.com/mcp'),
   apiUrl: clean(process.env.UNCHAINED_API_URL, 'https://api.unchainedsky.com').replace(/\/$/, ''),
@@ -52,7 +54,7 @@ export const config = {
   localChromePort: Math.max(1, Number.parseInt(clean(process.env.UNCHAINED_PORT, '9222'), 10) || 9222),
   profileChromePort: Math.max(1, Number.parseInt(clean(process.env.UNCHAINED_PROFILE_PORT, '9333'), 10) || 9333),
   defaultTarget: clean(process.env.MIRROR_DEFAULT_TARGET, 'https://www.engadget.com/'),
-  allowedOrigins: list(process.env.MIRROR_ALLOWED_ORIGINS, 'http://127.0.0.1:5173,http://localhost:5173'),
+  allowedOrigins: list(process.env.MIRROR_ALLOWED_ORIGINS, 'http://127.0.0.1:8787,http://localhost:8787,http://127.0.0.1:5173,http://localhost:5173'),
   allowPrivateTargets: enabled(process.env.MIRROR_ALLOW_PRIVATE_TARGETS),
   unbrowserProbe: enabled(process.env.MIRROR_UNBROWSER_PROBE, true),
   visualProof: enabled(process.env.MIRROR_VISUAL_PROOF),

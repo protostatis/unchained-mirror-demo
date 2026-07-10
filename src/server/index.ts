@@ -32,6 +32,7 @@ import type {
 } from './types.js';
 import { UnchainedWebCmdClient } from './unchainedClient.js';
 import { probeWithUnbrowser } from './unbrowserClient.js';
+import { serveWebAsset } from './webAssets.js';
 
 const WS_PROTOCOL = 'unchained-mirror-v1';
 const TOKEN_PROTOCOL_PREFIX = 'mirror-token.';
@@ -64,6 +65,7 @@ type ViewerSession = {
   observerSession: OpenCodeSessionSummary | null;
   observerGeneration: number;
   observerTimer: ReturnType<typeof setTimeout> | null;
+  observerSelectionPending: boolean;
   completedObserverTools: Set<string>;
 };
 
@@ -140,6 +142,7 @@ function createSession(): ViewerSession {
     observerSession: null,
     observerGeneration: 0,
     observerTimer: null,
+    observerSelectionPending: false,
     completedObserverTools: new Set()
   };
   sessions.set(token, session);
@@ -584,11 +587,51 @@ function scheduleObserverRefresh(session: ViewerSession, notification?: OpenCode
   }, config.openCodeObserverSettleMs);
 }
 
+function selectObserverSession(session: ViewerSession, selected: OpenCodeSessionSummary, reason: string) {
+  session.observerGeneration += 1;
+  clearObserverTimer(session);
+  session.completedObserverTools.clear();
+  stopMirror(session);
+  session.viewerMode = 'opencode-observer';
+  session.observerSession = selected;
+  send(session, { type: 'opencode.selection', session: selected, at: now() });
+  scheduleObserverRefresh(session, undefined, reason);
+}
+
+async function autoSelectLatestObserverSession(session: ViewerSession, reason: string) {
+  if (!config.openCodeObserverEnabled || browserController.mode !== 'local') return;
+  if (session.viewerMode !== 'opencode-observer' || session.observerSession || session.observerSelectionPending) return;
+  if (session.socket?.readyState !== WebSocket.OPEN) return;
+  session.observerSelectionPending = true;
+  try {
+    const [latest] = await openCode.listSessions();
+    if (!latest || !sessions.has(session.token) || session.socket?.readyState !== WebSocket.OPEN) return;
+    if (session.viewerMode !== 'opencode-observer' || session.observerSession) return;
+    selectObserverSession(session, latest, reason);
+  } catch (error) {
+    if (sessions.has(session.token) && session.socket?.readyState === WebSocket.OPEN) {
+      send(session, {
+        type: 'agent.step',
+        label: 'Waiting for OpenCode session',
+        detail: (error as Error).message,
+        status: 'error',
+        at: now()
+      });
+    }
+  } finally {
+    session.observerSelectionPending = false;
+  }
+}
+
 function handleOpenCodeEvent(event: OpenCodeEvent) {
   if (event.type === 'session.updated') {
     const summary = normalizeSession(event.properties.info);
     if (summary) {
       for (const session of sessions.values()) {
+        if (session.viewerMode === 'opencode-observer' && !session.observerSession && session.socket?.readyState === WebSocket.OPEN) {
+          selectObserverSession(session, summary, 'active-session-detected');
+          continue;
+        }
         if (session.observerSession?.id !== summary.id) continue;
         session.observerSession = summary;
         send(session, { type: 'opencode.selection', session: summary, at: now() });
@@ -624,6 +667,7 @@ function handleOpenCodeEvent(event: OpenCodeEvent) {
 function handleOpenCodeConnection(state: OpenCodeConnectionState, detail: string) {
   for (const session of sessions.values()) {
     send(session, { type: 'opencode.connection', state, detail, at: now() });
+    if (state === 'connected') void autoSelectLatestObserverSession(session, 'opencode-connected');
   }
 }
 
@@ -703,14 +747,7 @@ const server = http.createServer(async (req, res) => {
       }
       const selected = (await openCode.listSessions()).find((candidate) => candidate.id === requested);
       if (!selected) return json(req, res, 404, { ok: false, error: 'OpenCode session not found' });
-      session.observerGeneration += 1;
-      clearObserverTimer(session);
-      session.completedObserverTools.clear();
-      stopMirror(session);
-      session.viewerMode = 'opencode-observer';
-      session.observerSession = selected;
-      send(session, { type: 'opencode.selection', session: selected, at: now() });
-      scheduleObserverRefresh(session, undefined, 'session-selected');
+      selectObserverSession(session, selected, 'session-selected');
       return json(req, res, 202, { ok: true, viewerMode: session.viewerMode, session: selected });
     } catch (error) {
       return json(req, res, 502, { ok: false, error: (error as Error).message });
@@ -884,6 +921,11 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  try {
+    if (await serveWebAsset(req, res, pathname, config.webRoot, config.devWebUrl)) return;
+  } catch (error) {
+    return json(req, res, 500, { ok: false, error: `unable to serve cockpit: ${(error as Error).message}` });
+  }
   return json(req, res, 404, { ok: false, error: 'not found' });
 });
 
@@ -923,6 +965,8 @@ wss.on('connection', (socket, req) => {
   });
   if (session.observerSession) {
     send(session, { type: 'opencode.selection', session: session.observerSession, at: now() });
+  } else {
+    void autoSelectLatestObserverSession(session, 'viewer-connected');
   }
   socket.on('close', () => {
     if (session.socket !== socket) return;
