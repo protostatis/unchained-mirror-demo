@@ -195,6 +195,50 @@ The key is never sent to the browser frontend.
 For adapter comparison, `UNCHAINED_MODE=webcmd` calls Unchained's direct
 `/web/cmd` browser-control boundary. This is not the primary MCP demo path.
 
+### Infra Verification
+
+The backend exposes `GET /api/opencode/infra-verify` (requires the mirror
+control token) that checks every integration surface an infra installer or
+provider-specific setup route needs:
+
+| Check | What it verifies |
+|---|---|
+| `observerEnabled` | `OPENCODE_OBSERVER_ENABLED` is on |
+| `localAdapter` | `UNCHAINED_MODE=local` so mirror DOM stays on-machine |
+| `openCodeConnection` | SSE event stream is connected to the active TUI |
+| `openCodeHealth` | OpenCode `/global/health` returns `healthy` |
+| `openCodeSessions` | At least one session exists in the configured directory |
+| `sourceBrowser` | Local Chrome is reachable via `unchained` CLI |
+| `tabPinned` | Auto tab resolved to a concrete page tab |
+| `mcpNames` | At least one UnchainedSky MCP name is configured |
+
+Returns `200` when all checks pass, `422` with per-check details when any fail.
+This endpoint is what `unchainsky.com/local?provider=opencode-cli` or a future
+infra installer should call after agent install to confirm the local stack is
+ready before deep-linking into the cockpit.
+
+```bash
+# Example verification against a running backend
+curl -s -H "X-Mirror-Token: <token>" http://127.0.0.1:8787/api/opencode/infra-verify | python3 -m json.tool
+```
+
+### Infra Integration Surface
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/health` | GET | Backend mode, source status, OpenCode connection |
+| `/api/session` | GET | Ephemeral viewer credential |
+| `/api/opencode/status` | GET | OpenCode health, event state, selected session |
+| `/api/opencode/sessions` | GET | Loadable OpenCode sessions |
+| `/api/opencode/sessions/:id/messages` | GET | Session transcript (text + tool parts) |
+| `/api/opencode/selection` | POST | Select/deselect OpenCode session for observer |
+| `/api/opencode/prompt` | POST | Send prompt to selected OpenCode session |
+| `/api/opencode/infra-verify` | GET | Full integration readiness check |
+| `/api/browser/profiles` | GET | Local Chrome profile list |
+| `/api/browser/profile` | POST | Launch headed Chrome with profile |
+| `/api/browser/headless` | POST | Launch isolated headless Chrome |
+| `/ws` | WebSocket | Mirror events, patches, OpenCode notifications |
+
 ## Event Protocol
 
 The backend emits WebSocket events on `ws://127.0.0.1:8787/ws`:
@@ -248,6 +292,8 @@ src/server/
   smoke.ts            # backend smoke test against a running demo server
   unbrowserClient.ts  # cheap public-page preflight and routing signals
   openCodeClient.ts   # local OpenCode HTTP/SSE session adapter
+  openCodeClient.test.ts  # OpenCode normalization and tool classification tests
+  infraVerify.test.ts     # infra-facing integration verification tests
   types.ts            # shared backend event/page types
 
 src/web/
@@ -255,6 +301,7 @@ src/web/
   MirrorFrame.tsx     # parent bridge for isolated renderer
   renderer.html       # opaque sandbox renderer entry
   renderer.ts         # sanitizer, patch applier, semantics, interactions
+  openCodeApi.ts      # client API wrappers for OpenCode observer endpoints
   styles.css          # technical-manuscript cockpit design
   types.ts            # frontend event/page types
 ```
@@ -267,6 +314,7 @@ npm run server    # backend only
 npm run browser:headed -- --profile "Default" about:blank
 npm run browser:headless
 npm run build     # TypeScript check + Vite production build
+npm run test      # OpenCode normalization and infra verification tests
 npm run smoke     # verify a live local Chrome run end-to-end
 ```
 
@@ -296,6 +344,12 @@ MIRROR_SMOKE_TOPIC=https://www.reddit.com/ MIRROR_SMOKE_SKIP_INTERACTION=1 npm r
 - DOM/CSS sites and many post-rendered SPAs are supported. Canvas, WebGL,
   video frames, closed shadow roots, and cross-origin iframe contents remain
   explicit fidelity gaps; optional screenshot fallback is disabled by default.
-- Constructed `adoptedStyleSheets` inside shadow roots are currently measured
-  but not serialized. Protected stylesheet/image URLs can also fail when the
-  isolated renderer cannot reuse source-browser cookies or referrer context.
+- Constructed `adoptedStyleSheets` inside shadow roots are now captured when
+  accessible and applied in the renderer. Some may be omitted by CSSOM access
+  restrictions or the stylesheet capture budget. Protected stylesheet/image
+  URLs can also fail when the isolated renderer cannot reuse source-browser
+  cookies or referrer context.
+- Canvas, video, object and embed elements are replaced with labeled dimension
+  placeholders in the mirror since they require runtime JS or media streams.
+- Capture preserves source DOM order while reserving part of the byte budget
+  for viewport-visible branches, including fixed portals and their ancestors.

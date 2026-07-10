@@ -270,11 +270,15 @@ function InspectorPanel({ page, events, semantic, documentSnapshot, sourceStatus
   const nodeCount = semantic ? semantic.counts.headings + semantic.counts.landmarks + semantic.counts.controls + semantic.counts.links : 0;
   const provenanceEvent = [...events].reverse().find((event) => 'provenance' in event && event.provenance);
   const provenance = provenanceEvent && 'provenance' in provenanceEvent ? provenanceEvent.provenance : undefined;
+  const adoptedCount = documentSnapshot?.adoptedStyles?.reduce((count, entry) => count + entry.sheetCount, 0) ?? 0;
+  const remainingOmitted = documentSnapshot?.fidelity.omittedAdoptedStyleSheets ?? 0;
   const fidelityNotes = [
     documentSnapshot?.fidelity.truncated ? 'Document capture reached its size or node budget.' : '',
-    documentSnapshot?.fidelity.omittedAdoptedStyleSheets
-      ? `${documentSnapshot.fidelity.omittedAdoptedStyleSheets} constructed stylesheets are not serialized.`
-      : '',
+    adoptedCount > 0 && remainingOmitted > 0
+      ? `${adoptedCount} constructed stylesheets captured; ${remainingOmitted} omitted by access or stylesheet budget.`
+      : remainingOmitted > 0
+        ? `${remainingOmitted} constructed stylesheets omitted by access or stylesheet budget.`
+        : '',
     semantic?.render.pendingStyleLinks
       ? `${semantic.render.pendingStyleLinks} mirrored stylesheet links are still unavailable.`
       : '',

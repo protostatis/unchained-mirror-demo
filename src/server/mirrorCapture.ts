@@ -33,6 +33,7 @@ export type MirrorSnapshotPayload = {
   bodyAttrs: Record<string, string>;
   viewport: MirrorViewport;
   fidelity: MirrorFidelity;
+  adoptedStyles?: Array<{ hostId: string; css: string; sheetCount: number }>;
   hash: string;
   rawBytes: number;
 };
@@ -79,6 +80,7 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
   const MAX_RECORDS = 2000;
   const MAX_DIRTY = 750;
   const INLINE_RESULT_CHARS = 192 * 1024;
+  const VIEWPORT_BUDGET_RESERVE = 0.4;
   const OMITTED_TAGS = new Set([
     'script', 'noscript', 'base', 'object', 'embed', 'applet', 'frame',
     'frameset', 'iframe', 'portal'
@@ -292,18 +294,24 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
     return String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
   }
 
-  function spend(budget, value, overhead) {
+  function spend(budget, value, overhead, priority = true) {
     const cost = byteLength(value) + overhead;
+    if (!priority && Number.isFinite(budget.nonPriorityLimit) &&
+        budget.nonPriorityBytes + cost > budget.nonPriorityLimit) {
+      budget.truncated = true;
+      return false;
+    }
     if (budget.bytes + cost > budget.limit) {
       budget.truncated = true;
       return false;
     }
     budget.bytes += cost;
+    if (!priority && Number.isFinite(budget.nonPriorityLimit)) budget.nonPriorityBytes += cost;
     return true;
   }
 
-  function setSafeAttribute(clone, attribute, value, budget) {
-    if (!spend(budget, attribute.name + value, 6)) return;
+  function setSafeAttribute(clone, attribute, value, budget, priority) {
+    if (!spend(budget, attribute.name + value, 6, priority)) return;
     try {
       if (attribute.namespaceURI) clone.setAttributeNS(attribute.namespaceURI, attribute.name, value);
       else clone.setAttribute(attribute.name, value);
@@ -312,7 +320,7 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
     }
   }
 
-  function populateSafeAttributes(source, clone, budget) {
+  function populateSafeAttributes(source, clone, budget, priority) {
     for (const attribute of Array.from(source.attributes || [])) {
       const name = attribute.name.toLowerCase();
       if (name === 'data-ucm-id' || name.startsWith('on') || ACTIVE_ATTRIBUTES.has(name)) continue;
@@ -325,7 +333,7 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
       else if (name === 'srcset' || name === 'imagesrcset') value = safeSrcset(value);
       else if (name === 'style') value = safeCss(value);
       if ((URL_ATTRIBUTES.has(name) || name === 'srcset' || name === 'imagesrcset') && !value) continue;
-      setSafeAttribute(clone, attribute, value, budget);
+      setSafeAttribute(clone, attribute, value, budget, priority);
     }
 
     if (source.localName === 'input') {
@@ -337,12 +345,32 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
       clone.setAttribute('selected', '');
     } else if (source.localName === 'img') {
       const currentSrc = safeUrl(source.currentSrc || source.getAttribute('src') || '');
-      if (currentSrc && spend(budget, 'src' + currentSrc, 6)) clone.setAttribute('src', currentSrc);
+      if (currentSrc && spend(budget, 'src' + currentSrc, 6, priority)) clone.setAttribute('src', currentSrc);
       clone.removeAttribute('loading');
     }
   }
 
-  function shallowSanitizedClone(source, budget, fidelity) {
+  function shallowSanitizedClone(source, budget, fidelity, priority = true) {
+    if (/^(?:canvas|video|object|embed)$/.test(source.localName)) {
+      const rect = source.getBoundingClientRect();
+      if (rect.width > 1 && rect.height > 1) {
+        const style = getComputedStyle(source);
+        if (style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0') {
+          const id = idFor(source);
+          if (!id) return null;
+          const placeholder = document.createElement('div');
+          placeholder.setAttribute('data-ucm-id', id);
+          placeholder.setAttribute('data-ucm-placeholder', source.localName);
+          placeholder.setAttribute('aria-label', source.localName + ' region');
+          const width = Math.round(rect.width);
+          const height = Math.round(rect.height);
+          placeholder.style.cssText = 'display:grid;place-items:center;box-sizing:border-box;width:' + width + 'px;height:' + height + 'px;max-width:100%;background:#e8e4dc;color:#666;font:12px/1.4 system-ui,sans-serif;border:1px dashed #aaa;min-height:48px;';
+          placeholder.textContent = source.localName + ' (' + width + 'x' + height + ')';
+          if (!spend(budget, placeholder.outerHTML, 0, priority)) return null;
+          return placeholder;
+        }
+      }
+    }
     if (shouldOmitElement(source, fidelity)) return null;
     let clone;
     try {
@@ -351,7 +379,7 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
       return null;
     }
     for (const attribute of Array.from(clone.attributes || [])) clone.removeAttributeNode(attribute);
-    populateSafeAttributes(source, clone, budget);
+    populateSafeAttributes(source, clone, budget, priority);
     const id = idFor(source);
     if (!id) return null;
     clone.setAttribute('data-ucm-id', id);
@@ -373,7 +401,8 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
         text = text.slice(0, MAX_TEXT_LENGTH);
         budget.truncated = true;
       }
-      if (!spend(budget, text, 0)) return null;
+      const priority = !budget.priorityNodes || Boolean(parent && budget.priorityNodes.has(parent));
+      if (!spend(budget, text, 0, priority)) return null;
       return document.createTextNode(text);
     }
     if (source.nodeType === Node.COMMENT_NODE) {
@@ -381,10 +410,12 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
     }
     if (source.nodeType !== Node.ELEMENT_NODE) return null;
 
+    const priority = !budget.priorityNodes || budget.priorityNodes.has(source);
+    if (!spend(budget, source.localName || '', 12, priority)) return null;
     budget.nodes += 1;
-    if (!spend(budget, source.localName || '', 12)) return null;
-    const clone = shallowSanitizedClone(source, budget, fidelity);
+    const clone = shallowSanitizedClone(source, budget, fidelity, priority);
     if (!clone) return null;
+    if (clone.hasAttribute('data-ucm-placeholder')) return clone;
 
     if (source.localName === 'style') {
       let liveCss = '';
@@ -395,7 +426,7 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
       }
       if (liveCss) {
         const text = safeCss(liveCss).replace(/</g, ' ');
-        if (!spend(budget, text, 0)) return clone;
+        if (!spend(budget, text, 0, priority)) return clone;
         clone.appendChild(document.createTextNode(text));
         return clone;
       }
@@ -416,11 +447,11 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
       return clone;
     }
 
-    const children = source.localName === 'template' && source.content
+    const sourceChildren = source.localName === 'template' && source.content
       ? source.content.childNodes
       : source.childNodes;
     const cloneTarget = source.localName === 'template' && clone.content ? clone.content : clone;
-    for (const child of Array.from(children)) {
+    for (const child of Array.from(sourceChildren)) {
       const childClone = cloneSanitized(child, budget, fidelity);
       if (childClone) cloneTarget.appendChild(childClone);
       if (budget.truncated && budget.bytes >= budget.limit) break;
@@ -462,6 +493,23 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
     }
   }
 
+  function isInViewport(element) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    return rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
+  }
+
+  function collectViewportPriorityNodes() {
+    const priorityNodes = new WeakSet();
+    walkOpenTree(document, (element) => {
+      if (!isInViewport(element)) return;
+      for (let current = element; current; current = parentElementAcrossShadow(current)) {
+        priorityNodes.add(current);
+      }
+    }, MAX_NODES);
+    return priorityNodes;
+  }
+
   function countVisualRegions() {
     let count = 0;
     walkOpenTree(document, (element) => {
@@ -474,30 +522,85 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
     return count;
   }
 
-  function countAdoptedStyleSheets() {
-    let count = document.adoptedStyleSheets?.length || 0;
+  function serializeAdoptedStyleSheets(priorityNodes) {
+    const entries = [];
+    const MAX_ADOPTED_BYTES = 256 * 1024;
+    let totalBytes = 0;
+    let omittedSheets = 0;
+    const addSheets = (sheets, hostId) => {
+      if (!sheets || !sheets.length) return;
+      const rules = [];
+      let sheetCount = 0;
+      for (const sheet of sheets) {
+        let css = '';
+        try {
+          css = safeCss(Array.from(sheet.cssRules || []).map((rule) => rule.cssText).join('\n')).replace(/</g, ' ');
+        } catch (_error) {
+          omittedSheets += 1;
+          continue;
+        }
+        if (!css) continue;
+        const cssBytes = byteLength(css);
+        if (totalBytes + cssBytes > MAX_ADOPTED_BYTES) {
+          omittedSheets += 1;
+          continue;
+        }
+        rules.push(css);
+        sheetCount += 1;
+        totalBytes += cssBytes;
+      }
+      if (rules.length) {
+        entries.push({ hostId, css: rules.join('\n'), sheetCount });
+      }
+    };
+    addSheets(document.adoptedStyleSheets, 'document');
+    const hosts = [];
     walkOpenTree(document, (element) => {
       if (element.shadowRoot && element.shadowRoot.mode === 'open') {
-        count += element.shadowRoot.adoptedStyleSheets?.length || 0;
+        hosts.push(element);
       }
     }, 10000);
-    return count;
+    hosts.sort((left, right) => Number(priorityNodes.has(right)) - Number(priorityNodes.has(left)));
+    for (const host of hosts) {
+      const sheets = host.shadowRoot.adoptedStyleSheets;
+      const hostId = state.nodeToId.get(host) || '';
+      if (!hostId) {
+        omittedSheets += sheets?.length || 0;
+        continue;
+      }
+      addSheets(sheets, hostId);
+    }
+    return { entries, omittedSheets };
   }
 
   const fidelity = {
     visualRegions: countVisualRegions(),
     crossOriginFrames: 0,
     shadowRoots: 0,
-    omittedAdoptedStyleSheets: countAdoptedStyleSheets(),
+    omittedAdoptedStyleSheets: 0,
     omittedSensitiveFields: 0,
     truncated: false
   };
-  const budget = { bytes: 0, limit: Math.floor(MAX_CAPTURE_BYTES * 0.72), nodes: 0, truncated: false };
+  const priorityNodes = collectViewportPriorityNodes();
+  const captureLimit = Math.floor(MAX_CAPTURE_BYTES * 0.72);
+  const budget = {
+    bytes: 0,
+    limit: captureLimit,
+    nonPriorityBytes: 0,
+    nonPriorityLimit: Math.floor(captureLimit * (1 - VIEWPORT_BUDGET_RESERVE)),
+    priorityNodes,
+    nodes: 0,
+    truncated: false
+  };
   const htmlClone = document.documentElement ? cloneSanitized(document.documentElement, budget, fidelity) : null;
   const headClone = htmlClone ? Array.from(htmlClone.children).find((child) => child.localName === 'head') : null;
   const bodyClone = htmlClone ? Array.from(htmlClone.children).find((child) => child.localName === 'body') : null;
   state.headId = document.head ? state.nodeToId.get(document.head) || '' : '';
   fidelity.truncated = budget.truncated || state.overflow;
+
+  const adoptedResult = serializeAdoptedStyleSheets(priorityNodes);
+  const adoptedStyles = adoptedResult.entries;
+  fidelity.omittedAdoptedStyleSheets = adoptedResult.omittedSheets;
 
   const snapshot = {
     url: location.href.slice(0, MAX_TEXT_LENGTH),
@@ -515,6 +618,7 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
       scrollY: Math.round(window.scrollY || 0)
     },
     fidelity,
+    adoptedStyles,
     hash: '',
     rawBytes: 0
   };
@@ -522,7 +626,7 @@ export const INSTALL_MIRROR_EXPRESSION = String.raw`(() => {
   function refreshSnapshotHash() {
     snapshot.hash = hashString(JSON.stringify([
       snapshot.url, snapshot.title, snapshot.doctype, snapshot.head, snapshot.body,
-      snapshot.htmlAttrs, snapshot.bodyAttrs, snapshot.viewport
+      snapshot.htmlAttrs, snapshot.bodyAttrs, snapshot.viewport, snapshot.adoptedStyles
     ]));
   }
 
